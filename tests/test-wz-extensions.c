@@ -14,6 +14,7 @@
 #include "quickjs.h"
 #include "quickjs-limitedcontext.h"
 #include "quickjs-debugger.h"
+#include "quickjs-objectlayout.h"
 #include "quickjs-serialization.h"
 
 static int g_failures = 0;
@@ -560,6 +561,283 @@ static void test_serialization(void)
     CHECK(g_leak_count == 0);
 }
 
+/* ---- object layouts ---- */
+
+#define LAY_PROP_COUNT 5
+static const char *const lay_prop_names[LAY_PROP_COUNT] = { "id", "x", "y", "name", "tags" };
+static const int lay_prop_flags[LAY_PROP_COUNT] = {
+    0,                                      /* hidden, read-only */
+    JS_PROP_ENUMERABLE,                     /* read-only */
+    JS_PROP_ENUMERABLE,
+    JS_PROP_C_W_E,                          /* like a property set by a script */
+    JS_PROP_ENUMERABLE | JS_PROP_WRITABLE,
+};
+static JSAtom g_lay_atoms[LAY_PROP_COUNT];
+static JSObjectLayout *g_lay_layout;
+
+/* an object created from the layout */
+static JSValue lay_make(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    JSValue values[LAY_PROP_COUNT];
+    int i;
+    (void)this_val;
+    for (i = 0; i < LAY_PROP_COUNT; i++)
+        values[i] = (i < argc) ? JS_DupValue(ctx, argv[i]) : JS_UNDEFINED;
+    return JS_NewObjectFromLayout(ctx, g_lay_layout, LAY_PROP_COUNT, values);
+}
+
+/* the reference: the same object, built one property at a time */
+static JSValue lay_make_slow(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    JSValue obj = JS_NewObject(ctx);
+    int i;
+    (void)this_val;
+    for (i = 0; i < LAY_PROP_COUNT; i++) {
+        JSValue v = (i < argc) ? JS_DupValue(ctx, argv[i]) : JS_UNDEFINED;
+        if (JS_DefinePropertyValue(ctx, obj, g_lay_atoms[i], v, lay_prop_flags[i]) < 0) {
+            JS_FreeValue(ctx, obj);
+            return JS_EXCEPTION;
+        }
+    }
+    return obj;
+}
+
+static const char lay_prelude[] =
+    /* everything a script can observe about an object's own properties */
+    "function describe(o) {\n"
+    "  return JSON.stringify(Object.getOwnPropertyNames(o).map(function (k) {\n"
+    "    var d = Object.getOwnPropertyDescriptor(o, k);\n"
+    "    return [k, d.value, d.writable, d.enumerable, d.configurable];\n"
+    "  }));\n"
+    "}\n"
+    "function same(a, b) { return describe(a) === describe(b) && Object.getPrototypeOf(a) === Object.getPrototypeOf(b)\n"
+    "  && Object.isExtensible(a) === Object.isExtensible(b); }\n"
+    "function throws(f) { try { f(); return false; } catch (e) { return true; } }\n";
+
+/* Each check is a function body that returns true */
+static const char *const lay_checks[] = {
+    /* values, and property order */
+    "var t = [1], o = __lay.make(7, 1.5, -2, 'n', t);"
+    " return o.id === 7 && o.x === 1.5 && o.y === -2 && o.name === 'n' && o.tags === t"
+    " && Object.getOwnPropertyNames(o).join() === 'id,x,y,name,tags' && Object.keys(o).join() === 'x,y,name,tags'"
+    " && JSON.stringify(o) === '{\"x\":1.5,\"y\":-2,\"name\":\"n\",\"tags\":[1]}';",
+    "var o = __lay.make(1, 2, 3, 'n', null), keys = []; for (var k in o) keys.push(k);"
+    " return keys.join() === 'x,y,name,tags' && JSON.stringify(Object.assign({}, o)) === JSON.stringify(o);",
+
+    /* an ordinary object, with the same attributes as one built property by property */
+    "var o = __lay.make(1, 2, 3, 'n', null);"
+    " return Object.getPrototypeOf(o) === Object.prototype && Object.isExtensible(o) && !Array.isArray(o)"
+    " && Object.prototype.toString.call(o) === '[object Object]' && o.hasOwnProperty('id') && !o.hasOwnProperty('toString');",
+    "return same(__lay.make(7, 1.5, -2, 'n', null), __lay.makeSlow(7, 1.5, -2, 'n', null))"
+    " && same(__lay.make(), __lay.makeSlow()) && same(__lay.make({}, [], '', NaN, -0), __lay.makeSlow({}, [], '', NaN, -0));",
+    "'use strict'; var o = __lay.make(1, 2, 3, 'n', null);"
+    " return throws(function () { o.id = 5; }) && throws(function () { o.x = 5; }) && throws(function () { delete o.x; })"
+    " && throws(function () { delete o.tags; }) && o.id === 1 && o.x === 2"
+    " && (o.tags = 4, o.tags === 4) && (o.name = 'b', o.name === 'b') && delete o.name && !('name' in o);",
+
+    /* changing one object does not affect its siblings, or objects created later */
+    "var a = __lay.make(1, 1, 1, 'a', null), b = __lay.make(2, 2, 2, 'b', null);"
+    " a.extra = 1; delete a.name; Object.defineProperty(a, 'tags', { value: 5, writable: false });"
+    " var c = __lay.make(3, 3, 3, 'c', null);"
+    " return same(b, __lay.makeSlow(2, 2, 2, 'b', null)) && same(c, __lay.makeSlow(3, 3, 3, 'c', null))"
+    " && Object.getOwnPropertyNames(a).join() === 'id,x,y,tags,extra' && a.extra === 1 && a.tags === 5"
+    " && !Object.getOwnPropertyDescriptor(a, 'tags').writable && !('extra' in b) && !('extra' in c) && c.name === 'c';",
+    "var a = __lay.make(1, 1, 1, 'a', null); Object.freeze(a); var b = __lay.make(2, 2, 2, 'b', null); b.q = 1;"
+    " var c = __lay.make(3, 3, 3, 'c', null); Object.preventExtensions(c); var d = __lay.make(4, 4, 4, 'd', null);"
+    " return Object.isFrozen(a) && !Object.isFrozen(b) && b.q === 1 && !Object.isExtensible(c) && Object.isExtensible(d)"
+    " && same(d, __lay.makeSlow(4, 4, 4, 'd', null));",
+    "var a = __lay.make(1, 1, 1, 'a', null); Object.setPrototypeOf(a, null); var b = __lay.make(2, 2, 2, 'b', null);"
+    " return Object.getPrototypeOf(a) === null && a.name === 'a' && Object.getPrototypeOf(b) === Object.prototype;",
+    /* (an object built property by property may share the layout's property table) */
+    "var s = __lay.makeSlow(1, 1, 1, 's', null), f = __lay.make(2, 2, 2, 'f', null); s.extra = 1; delete s.name; f.other = 2;"
+    " return Object.getOwnPropertyNames(s).join() === 'id,x,y,tags,extra' && Object.getOwnPropertyNames(f).join() === 'id,x,y,name,tags,other'"
+    " && same(__lay.make(3, 3, 3, 'c', null), __lay.makeSlow(3, 3, 3, 'c', null));",
+
+    /* many objects, some modified in the same ways, across a GC */
+    "var list = [];"
+    " for (var i = 0; i < 500; i++) { var o = __lay.make(i, i, i, 's' + i, [i]); if (i % 3 === 0) o.extra = i;"
+    "  if (i % 5 === 0) delete o.name; if (i % 7 === 0) Object.freeze(o); list.push(o); if (i === 250) __lay.gc(); }"
+    " __lay.gc();"
+    " return list.every(function (o, i) { return o.id === i && o.x === i && o.y === i && o.tags[0] === i"
+    "  && ((i % 3 === 0) ? o.extra === i : !('extra' in o)) && ((i % 5 === 0) ? !('name' in o) : o.name === 's' + i)"
+    "  && Object.isFrozen(o) === (i % 7 === 0); });",
+    /* reference cycles through the values (see the leak check at the end) */
+    "var o = __lay.make(1, 2, 3, 'n', null), p = __lay.make(1, 2, 3, 'n', [o]); o.self = p; p.tags.push(p);"
+    " var q = __lay.make(1, 2, 3, 'n', []); q.tags.push(q); return p.tags[1] === p && o.self.tags[0] === o;",
+    "__lay.gc(); return same(__lay.make(1, 2, 3, 'n', null), __lay.makeSlow(1, 2, 3, 'n', null));",
+};
+
+static int lay_run_check(JSContext *ctx, const char *body)
+{
+    /* each check in its own function, so they can reuse names */
+    size_t size = strlen(body) + 64;
+    char *code = (char *)malloc(size);
+    int32_t ok = 0;
+    if (!code)
+        return 0;
+    snprintf(code, size, "(function () { %s })() ? 1 : 0", body);
+    if (eval_int(ctx, code, &ok) != 0 || ok != 1)
+        fprintf(stderr, "  object layout check failed: %s\n", body);
+    free(code);
+    return ok == 1;
+}
+
+/* the pending exception is an Error whose message is `expected` (and clears it) */
+static int lay_exception_is(JSContext *ctx, const char *expected)
+{
+    JSValue exc = JS_GetException(ctx);
+    JSValue msg = JS_GetPropertyStr(ctx, exc, "message");
+    int eq = JS_IsObject(exc) && str_eq(ctx, msg, expected);
+    JS_FreeValue(ctx, msg);
+    JS_FreeValue(ctx, exc);
+    return eq;
+}
+
+static void test_object_layout(void)
+{
+    JSRuntime *rt = JS_NewRuntime();
+    JSContext *ctx = new_wz_context(rt, 0);
+    JSContext *ctx2 = new_wz_context(rt, 0);
+    JSValue global = JS_GetGlobalObject(ctx), lay = JS_NewObject(ctx), v, sym;
+    JSObjectLayout *layout;
+    JSAtom atoms[3];
+    int flags[3] = { JS_PROP_ENUMERABLE, JS_PROP_ENUMERABLE, JS_PROP_ENUMERABLE };
+    JSValue values[3];
+    int32_t n = 0;
+    size_t i;
+
+    for (i = 0; i < LAY_PROP_COUNT; i++)
+        g_lay_atoms[i] = JS_NewAtom(ctx, lay_prop_names[i]);
+    g_lay_layout = JS_NewObjectLayout(ctx, g_lay_atoms, lay_prop_flags, LAY_PROP_COUNT);
+    CHECK(g_lay_layout != NULL);
+    CHECK(JS_GetObjectLayoutPropertyCount(g_lay_layout) == LAY_PROP_COUNT);
+    CHECK(JS_GetObjectLayoutPropertyCount(NULL) == 0);
+
+    JS_SetPropertyStr(ctx, lay, "make", JS_NewCFunction(ctx, lay_make, "make", LAY_PROP_COUNT));
+    JS_SetPropertyStr(ctx, lay, "makeSlow", JS_NewCFunction(ctx, lay_make_slow, "makeSlow", LAY_PROP_COUNT));
+    JS_SetPropertyStr(ctx, lay, "gc", JS_NewCFunction(ctx, ser_gc, "gc", 0));
+    JS_SetPropertyStr(ctx, global, "__lay", lay);
+
+    v = eval_bypass(ctx, lay_prelude);
+    CHECK(!JS_IsException(v));
+    JS_FreeValue(ctx, v);
+
+    for (i = 0; i < sizeof(lay_checks) / sizeof(lay_checks[0]); i++)
+        CHECK(lay_run_check(ctx, lay_checks[i]));
+
+    /* a value count that does not match the layout: fails, and releases the values */
+    values[0] = JS_NewString(ctx, "a string that is long enough to be allocated");
+    values[1] = JS_NewObject(ctx);
+    v = JS_NewObjectFromLayout(ctx, g_lay_layout, 2, values);
+    CHECK(JS_IsException(v) && lay_exception_is(ctx, "object layout property count mismatch"));
+
+    /* a failed value: fails, releases the other values, and keeps the caller's exception */
+    values[0] = JS_NewObject(ctx);
+    values[1] = JS_ThrowRangeError(ctx, "caller failure");
+    values[2] = JS_NewObject(ctx);
+    atoms[0] = g_lay_atoms[0]; atoms[1] = g_lay_atoms[1]; atoms[2] = g_lay_atoms[2];
+    layout = JS_NewObjectLayout(ctx, atoms, flags, 3);
+    CHECK(layout != NULL);
+    v = JS_NewObjectFromLayout(ctx, layout, 3, values);
+    CHECK(JS_IsException(v) && lay_exception_is(ctx, "caller failure"));
+
+    /* a layout only works with the context it was created for */
+    values[0] = JS_NewObject(ctx2); values[1] = JS_NewInt32(ctx2, 1); values[2] = JS_NewInt32(ctx2, 2);
+    v = JS_NewObjectFromLayout(ctx2, layout, 3, values);
+    CHECK(JS_IsException(v) && lay_exception_is(ctx2, "object layout belongs to a different context"));
+
+    /* objects outlive their layout (and become its property table's only owner) */
+    values[0] = JS_NewInt32(ctx, 10); values[1] = JS_NewInt32(ctx, 20); values[2] = JS_NewInt32(ctx, 30);
+    v = JS_NewObjectFromLayout(ctx, layout, 3, values);
+    CHECK(!JS_IsException(v));
+    JS_FreeObjectLayout(ctx, layout);
+    JS_FreeObjectLayout(ctx, NULL);
+    JS_SetPropertyStr(ctx, global, "__orphan", v);
+    CHECK(lay_run_check(ctx, "__orphan.later = 40; __lay.gc();"
+        " return JSON.stringify(__orphan) === '{\"id\":10,\"x\":20,\"y\":30,\"later\":40}';"));
+
+    /* invalid layouts */
+    atoms[0] = g_lay_atoms[0]; atoms[1] = g_lay_atoms[1]; atoms[2] = g_lay_atoms[0];
+    CHECK(JS_NewObjectLayout(ctx, atoms, flags, 3) == NULL && lay_exception_is(ctx, "duplicate object layout property name"));
+    atoms[2] = JS_NewAtomUInt32(ctx, 3);
+    CHECK(JS_NewObjectLayout(ctx, atoms, flags, 3) == NULL && lay_exception_is(ctx, "invalid object layout property name"));
+    atoms[2] = JS_NewAtom(ctx, "12"); /* (also an array index) */
+    CHECK(JS_NewObjectLayout(ctx, atoms, flags, 3) == NULL && lay_exception_is(ctx, "invalid object layout property name"));
+    atoms[2] = JS_ATOM_NULL;
+    CHECK(JS_NewObjectLayout(ctx, atoms, flags, 3) == NULL && lay_exception_is(ctx, "invalid object layout property name"));
+    atoms[2] = g_lay_atoms[2];
+    flags[1] = JS_PROP_ENUMERABLE | JS_PROP_GETSET;
+    CHECK(JS_NewObjectLayout(ctx, atoms, flags, 3) == NULL && lay_exception_is(ctx, "invalid object layout property flags"));
+    flags[1] = JS_PROP_ENUMERABLE | JS_PROP_THROW;
+    CHECK(JS_NewObjectLayout(ctx, atoms, flags, 3) == NULL && lay_exception_is(ctx, "invalid object layout property flags"));
+    flags[1] = JS_PROP_ENUMERABLE;
+    CHECK(JS_NewObjectLayout(ctx, atoms, flags, -1) == NULL && lay_exception_is(ctx, "invalid object layout property count"));
+    CHECK(JS_NewObjectLayout(ctx, atoms, flags, JS_OBJECT_LAYOUT_MAX_PROPERTIES + 1) == NULL
+        && lay_exception_is(ctx, "invalid object layout property count"));
+    CHECK(JS_NewObjectLayout(ctx, NULL, NULL, 3) == NULL && lay_exception_is(ctx, "missing object layout properties"));
+
+    /* an empty layout: `{}` */
+    layout = JS_NewObjectLayout(ctx, NULL, NULL, 0);
+    CHECK(layout != NULL && JS_GetObjectLayoutPropertyCount(layout) == 0);
+    JS_SetPropertyStr(ctx, global, "__empty", JS_NewObjectFromLayout(ctx, layout, 0, NULL));
+    CHECK(lay_run_check(ctx, "__empty.a = 1; return same(__empty, { a: 1 });"));
+    JS_FreeObjectLayout(ctx, layout);
+
+    /* a symbol-keyed property */
+    sym = eval_bypass(ctx, "var laySym = Symbol('layout'); laySym");
+    atoms[0] = g_lay_atoms[0];
+    atoms[1] = JS_ValueToAtom(ctx, sym);
+    JS_FreeValue(ctx, sym);
+    layout = JS_NewObjectLayout(ctx, atoms, flags, 2);
+    CHECK(layout != NULL);
+    values[0] = JS_NewInt32(ctx, 1); values[1] = JS_NewInt32(ctx, 2);
+    JS_SetPropertyStr(ctx, global, "__withSym", JS_NewObjectFromLayout(ctx, layout, 2, values));
+    CHECK(lay_run_check(ctx, "return __withSym[laySym] === 2 && Object.getOwnPropertySymbols(__withSym)[0] === laySym"
+        " && Object.keys(__withSym).join() === 'id';"));
+    JS_FreeAtom(ctx, atoms[1]);
+    JS_FreeObjectLayout(ctx, layout);
+
+    /* a wide layout (larger property hash table), at the maximum size */
+    {
+        static JSAtom wide_atoms[JS_OBJECT_LAYOUT_MAX_PROPERTIES];
+        static int wide_flags[JS_OBJECT_LAYOUT_MAX_PROPERTIES];
+        static JSValue wide_values[JS_OBJECT_LAYOUT_MAX_PROPERTIES];
+        char name[16];
+        int k, round;
+        for (k = 0; k < JS_OBJECT_LAYOUT_MAX_PROPERTIES; k++) {
+            snprintf(name, sizeof(name), "p%d", k);
+            wide_atoms[k] = JS_NewAtom(ctx, name);
+            wide_flags[k] = JS_PROP_C_W_E;
+        }
+        layout = JS_NewObjectLayout(ctx, wide_atoms, wide_flags, JS_OBJECT_LAYOUT_MAX_PROPERTIES);
+        CHECK(layout != NULL && JS_GetObjectLayoutPropertyCount(layout) == JS_OBJECT_LAYOUT_MAX_PROPERTIES);
+        for (round = 0; round < 2; round++) {
+            for (k = 0; k < JS_OBJECT_LAYOUT_MAX_PROPERTIES; k++)
+                wide_values[k] = JS_NewInt32(ctx, k * (round + 1));
+            JS_SetPropertyStr(ctx, global, round ? "__wide2" : "__wide1",
+                JS_NewObjectFromLayout(ctx, layout, JS_OBJECT_LAYOUT_MAX_PROPERTIES, wide_values));
+        }
+        for (k = 0; k < JS_OBJECT_LAYOUT_MAX_PROPERTIES; k++)
+            JS_FreeAtom(ctx, wide_atoms[k]);
+        JS_FreeObjectLayout(ctx, layout);
+        CHECK(eval_int(ctx, "Object.keys(__wide1).length", &n) == 0 && n == JS_OBJECT_LAYOUT_MAX_PROPERTIES);
+        CHECK(lay_run_check(ctx, "var keys = Object.keys(__wide1); __wide1.extra = 1; delete __wide1.p3;"
+            " return keys.every(function (k, i) { return k === 'p' + i && (i === 3 || __wide1[k] === i) && __wide2[k] === 2 * i; })"
+            " && !('p3' in __wide1) && __wide2.p3 === 6 && !('extra' in __wide2) && Object.keys(__wide2).length === keys.length;"));
+    }
+
+    JS_FreeValue(ctx, global);
+    JS_FreeObjectLayout(ctx, g_lay_layout);
+    g_lay_layout = NULL;
+    for (i = 0; i < LAY_PROP_COUNT; i++)
+        JS_FreeAtom(ctx, g_lay_atoms[i]);
+    JS_FreeContext(ctx2);
+    JS_FreeContext(ctx);
+    g_leak_count = 0;
+    JS_FreeRuntime2(rt, leak_handler);
+    CHECK(g_leak_count == 0);
+}
+
 /* ---- JS_FreeRuntime2 leak reporting ---- */
 
 static void test_free_runtime2_reports_leak(void)
@@ -582,6 +860,7 @@ int main(void)
     test_random_state();
     test_debugger();
     test_serialization();
+    test_object_layout();
     test_free_runtime2_reports_leak();
 
     printf("test-wz-extensions: %d checks, %d failures\n", g_checks, g_failures);
