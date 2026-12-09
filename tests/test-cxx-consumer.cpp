@@ -26,6 +26,7 @@
 #include "quickjs.h"
 #include "quickjs-limitedcontext.h"
 #include "quickjs-debugger.h"
+#include "quickjs-objectlayout.h"
 #include "quickjs-serialization.h"
 #if defined(_MSC_VER)
 #pragma warning( pop )
@@ -159,6 +160,24 @@ int main()
     double timeValue = 0;
     CHECK(JS_SetDateTimeValue(ctx, date, 5678.9) == 0 && JS_GetDateTimeValue(ctx, date, &timeValue) == 0 && timeValue == 5678.0);
     JS_FreeValue(ctx, date);
+
+    // quickjs-objectlayout (C linkage from C++): two objects from one layout
+    JSAtom layoutAtoms[2] = { JS_NewAtom(ctx, "a"), JS_NewAtom(ctx, "b") };
+    const int layoutFlags[2] = { JS_PROP_ENUMERABLE, JS_PROP_C_W_E };
+    JSObjectLayout *layout = JS_NewObjectLayout(ctx, layoutAtoms, layoutFlags, 2);
+    CHECK(layout != nullptr && JS_GetObjectLayoutPropertyCount(layout) == 2);
+    for (int round = 1; round <= 2; round++)
+    {
+        JSValue layoutValues[2] = { JS_NewInt32(ctx, round), JS_NewString(ctx, "s") };
+        JSValue fromLayout = JS_NewObjectFromLayout(ctx, layout, 2, layoutValues);
+        JSValue layoutJson = JS_JSONStringify(ctx, fromLayout, JS_UNDEFINED, JS_UNDEFINED);
+        CHECK(to_std_string(ctx, layoutJson) == (round == 1 ? "{\"a\":1,\"b\":\"s\"}" : "{\"a\":2,\"b\":\"s\"}"));
+        JS_FreeValue(ctx, layoutJson);
+        JS_FreeValue(ctx, fromLayout);
+    }
+    JS_FreeObjectLayout(ctx, layout);
+    JS_FreeAtom(ctx, layoutAtoms[0]);
+    JS_FreeAtom(ctx, layoutAtoms[1]);
 
     JS_FreeContext(ctx);
     int leaks = 0;
