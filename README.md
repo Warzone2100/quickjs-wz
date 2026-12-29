@@ -13,6 +13,7 @@ When built as the top-level CMake project, the tests in [`tests/`](tests/) are b
 
 - `upstream.*`: a subset of upstream's `quickjs/tests/*.js` that only need the core engine, run via a minimal host shim (`tests/run-test-script.c`)
 - `wz.extensions`: the WZ extensions (limited context, `JS_GetGlobalLexicalOrVar`, `JS_Get/SetRandomState`, debugger helpers, `JS_FreeRuntime2`)
+- `wz.math`: the math functions return the exact same results on every platform (see [`detmath/`](detmath/README.md))
 - `wz.cxx*-consumer`: compiles the public headers as C++ (warnings as errors) and checks C/C++ `JSValue` interop
 
 ```sh
