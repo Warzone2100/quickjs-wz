@@ -76,10 +76,30 @@ static JSMapState *js_wz_get_map_or_set_state(JSContext *ctx, JSValueConst obj, 
 	return s;
 }
 
+// Returns the record after mr in iteration order (the first one if mr is NULL), or NULL at the end
+// Skips deleted records, which stay allocated for a while
+static JSMapRecord *js_wz_next_map_record(JSMapState *s, JSMapRecord *mr)
+{
+#if defined(QUICKJS_NG)
+	struct list_head *el = mr ? mr->link.next : s->records.next;
+	for (; el != &s->records; el = el->next) {
+		mr = list_entry(el, JSMapRecord, link);
+		if (!mr->empty)
+			return mr;
+	}
+#else
+	int i = mr ? (int)(mr - s->records) + 1 : 0;
+	for (; i < s->record_total; i++) {
+		if (!JS_IsUninitialized(s->records[i].key))
+			return &s->records[i];
+	}
+#endif
+	return NULL;
+}
+
 int JS_GetMapOrSetEntries(JSContext *ctx, JSValueConst obj, JSValue **pentries, uint32_t *pcount)
 {
 	JSMapState *s;
-	struct list_head *el;
 	JSMapRecord *mr;
 	JSValue *entries;
 	uint32_t count = 0, i = 0;
@@ -91,12 +111,8 @@ int JS_GetMapOrSetEntries(JSContext *ctx, JSValueConst obj, JSValue **pentries, 
 	if (!s)
 		return -1;
 
-	// The records list is in iteration order. It can also contain "empty" (zombie) records:
-	// deleted entries kept allocated while an iterator still points at them - skip those.
-	list_for_each(el, &s->records) {
-		mr = list_entry(el, JSMapRecord, link);
-		if (!mr->empty)
-			count++;
+	for (mr = js_wz_next_map_record(s, NULL); mr; mr = js_wz_next_map_record(s, mr)) {
+		count++;
 	}
 	if (count == 0)
 		return 0;
@@ -106,10 +122,7 @@ int JS_GetMapOrSetEntries(JSContext *ctx, JSValueConst obj, JSValue **pentries, 
 		return -1;
 
 	// Nothing in this loop can run script code or mutate the map
-	list_for_each(el, &s->records) {
-		mr = list_entry(el, JSMapRecord, link);
-		if (mr->empty)
-			continue;
+	for (mr = js_wz_next_map_record(s, NULL); mr; mr = js_wz_next_map_record(s, mr)) {
 		entries[2 * i] = JS_DupValue(ctx, mr->key);
 		entries[2 * i + 1] = JS_DupValue(ctx, mr->value);
 		i++;
