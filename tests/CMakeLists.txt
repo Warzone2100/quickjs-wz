@@ -39,6 +39,9 @@ foreach(_script IN LISTS QJS_UPSTREAM_TEST_SCRIPTS)
 		WORKING_DIRECTORY "${QJS_UPSTREAM_TESTS_DIR}")
 endforeach()
 
+# Results of the math functions (detmath)
+add_test(NAME wz.math COMMAND qjs-wz-run-test-script "${CMAKE_CURRENT_SOURCE_DIR}/test-math.js")
+
 # WZ extensions (limited context, global lookup, random state, debugger, FreeRuntime2)
 add_executable(qjs-wz-test-extensions test-wz-extensions.c)
 qjs_wz_test_target_setup(qjs-wz-test-extensions)
