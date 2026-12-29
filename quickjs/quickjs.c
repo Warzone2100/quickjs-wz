@@ -55,6 +55,7 @@
 #include "libregexp.h"
 #include "libunicode.h"
 #include "dtoa.h"
+#include "detmath.h"
 
 #define OPTIMIZE         1
 #define SHORT_OPCODES    1
@@ -15188,7 +15189,7 @@ static double js_pow(double a, double b)
         /* not compatible with IEEE 754 */
         return JS_FLOAT64_NAN;
     } else {
-        return pow(a, b);
+        return detmath_pow(a, b);
     }
 }
 
@@ -50348,7 +50349,7 @@ static JSValue js_math_hypot(JSContext *ctx, JSValueConst this_val,
             for (i = 1; i < argc; i++) {
                 if (JS_ToFloat64(ctx, &a, argv[i]))
                     return JS_EXCEPTION;
-                r = hypot(r, a);
+                r = detmath_hypot(r, a);
             }
         }
     }
@@ -50691,27 +50692,27 @@ static double js_math_fabs(double d) { return fabs(d); }
 static double js_math_floor(double d) { return floor(d); }
 static double js_math_ceil(double d) { return ceil(d); }
 static double js_math_sqrt(double d) { return sqrt(d); }
-static double js_math_acos(double d) { return acos(d); }
-static double js_math_asin(double d) { return asin(d); }
-static double js_math_atan(double d) { return atan(d); }
-static double js_math_atan2(double a, double b) { return atan2(a, b); }
-static double js_math_cos(double d) { return cos(d); }
-static double js_math_exp(double d) { return exp(d); }
-static double js_math_log(double d) { return log(d); }
-static double js_math_sin(double d) { return sin(d); }
-static double js_math_tan(double d) { return tan(d); }
+static double js_math_acos(double d) { return detmath_acos(d); }
+static double js_math_asin(double d) { return detmath_asin(d); }
+static double js_math_atan(double d) { return detmath_atan(d); }
+static double js_math_atan2(double a, double b) { return detmath_atan2(a, b); }
+static double js_math_cos(double d) { return detmath_cos(d); }
+static double js_math_exp(double d) { return detmath_exp(d); }
+static double js_math_log(double d) { return detmath_log(d); }
+static double js_math_sin(double d) { return detmath_sin(d); }
+static double js_math_tan(double d) { return detmath_tan(d); }
 static double js_math_trunc(double d) { return trunc(d); }
-static double js_math_cosh(double d) { return cosh(d); }
-static double js_math_sinh(double d) { return sinh(d); }
-static double js_math_tanh(double d) { return tanh(d); }
-static double js_math_acosh(double d) { return acosh(d); }
-static double js_math_asinh(double d) { return asinh(d); }
-static double js_math_atanh(double d) { return atanh(d); }
-static double js_math_expm1(double d) { return expm1(d); }
-static double js_math_log1p(double d) { return log1p(d); }
-static double js_math_log2(double d) { return log2(d); }
-static double js_math_log10(double d) { return log10(d); }
-static double js_math_cbrt(double d) { return cbrt(d); }
+static double js_math_cosh(double d) { return detmath_cosh(d); }
+static double js_math_sinh(double d) { return detmath_sinh(d); }
+static double js_math_tanh(double d) { return detmath_tanh(d); }
+static double js_math_acosh(double d) { return detmath_acosh(d); }
+static double js_math_asinh(double d) { return detmath_asinh(d); }
+static double js_math_atanh(double d) { return detmath_atanh(d); }
+static double js_math_expm1(double d) { return detmath_expm1(d); }
+static double js_math_log1p(double d) { return detmath_log1p(d); }
+static double js_math_log2(double d) { return detmath_log2(d); }
+static double js_math_log10(double d) { return detmath_log10(d); }
+static double js_math_cbrt(double d) { return detmath_cbrt(d); }
 
 static const JSCFunctionListEntry js_math_funcs[] = {
     JS_CFUNC_MAGIC_DEF("min", 2, js_math_min_max, 0 ),
