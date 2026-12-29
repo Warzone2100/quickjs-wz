@@ -1454,23 +1454,29 @@ static BOOL is_alphanum_len(const char *s, int min_len, int max_len)
     return TRUE;
 }
 
-/* Look up a key in the likely subtags data. Returns the associated
-   language-script-region value, or NULL if the key is unknown. */
-static const char *likely_subtags_lookup(const char *key)
+/* Look up a key in the likely subtags data. On success, store the
+   language, script and region subtags of the associated value in
+   *plang, *pscript and *pregion and return TRUE. The language is the
+   language subtag of the key when the value does not change it, so only
+   its first subtag must be used. Return FALSE if the key is unknown. */
+static BOOL likely_subtags_lookup(const char *key, const char **plang,
+                                 const char **pscript, const char **pregion)
 {
-    int lo = 0, hi = likely_subtags_count - 1;
-    while (lo <= hi) {
-        int mid = lo + (hi - lo) / 2;
-        const char *entry = likely_subtags_tab[mid];
-        int c = strcmp(entry, key);
-        if (c == 0)
-            return entry + strlen(entry) + 1;
-        if (c < 0)
-            lo = mid + 1;
-        else
-            hi = mid - 1;
+    const char *p = likely_subtags_tab;
+    int i;
+
+    for (i = 0; i < likely_subtags_count; i++) {
+        const char *lang = p + strlen(p) + 1;
+        int ll = strlen(lang);
+        if (strcmp(p, key) == 0) {
+            *plang = *lang ? lang : key;
+            *pscript = intl_script_codes[(unsigned char)lang[ll + 1]];
+            *pregion = intl_region_codes[(unsigned char)lang[ll + 2]];
+            return TRUE;
+        }
+        p = lang + ll + 3;
     }
-    return NULL;
+    return FALSE;
 }
 
 /* Add Likely Subtags (UTS 35). Store the maximized form of the language,
@@ -1480,13 +1486,12 @@ static const char *likely_subtags_lookup(const char *key)
 static int locale_add_likely_subtags(const char *lang, const char *script,
                                      const char *region, char *buf, int buf_size)
 {
-    char key[64], value[64], *vsubtags[4];
-    const char *found = NULL;
-    const char *prefix, *sc, *rg;
+    char key[64];
+    const char *prefix, *sc, *rg, *flang, *fscript, *fregion;
+    BOOL found = FALSE;
     BOOL has_lang = lang && *lang && strcmp(lang, "und") != 0;
     BOOL has_script = script && *script && strcmp(script, "Zzzz") != 0;
     BOOL has_region = region && *region && strcmp(region, "ZZ") != 0;
-    int n;
 
     prefix = has_lang ? lang : "und";
     if (has_lang && has_script && has_region) {
@@ -1497,29 +1502,29 @@ static int locale_add_likely_subtags(const char *lang, const char *script,
     /* Try the keys built from the subtags which are present, longest first */
     if (!has_lang && has_script && has_region) {
         snprintf(key, sizeof(key), "und-%s-%s", script, region);
-        found = likely_subtags_lookup(key);
+        found = likely_subtags_lookup(key, &flang, &fscript, &fregion);
     }
     if (!found && has_script) {
         snprintf(key, sizeof(key), "%s-%s", prefix, script);
-        found = likely_subtags_lookup(key);
+        found = likely_subtags_lookup(key, &flang, &fscript, &fregion);
     }
     if (!found && has_region) {
         snprintf(key, sizeof(key), "%s-%s", prefix, region);
-        found = likely_subtags_lookup(key);
+        found = likely_subtags_lookup(key, &flang, &fscript, &fregion);
     }
     if (!found) {
         snprintf(key, sizeof(key), "%s", prefix);
-        found = likely_subtags_lookup(key);
+        found = likely_subtags_lookup(key, &flang, &fscript, &fregion);
     }
     if (!found)
         return -1;
-    pstrcpy(value, sizeof(value), found);
-    n = locale_split_subtags(value, vsubtags, 4);
-    if (n != 3)
-        return -1;
-    sc = has_script ? script : vsubtags[1];
-    rg = has_region ? region : vsubtags[2];
-    snprintf(buf, buf_size, "%s", has_lang ? lang : vsubtags[0]);
+    /* the subtags which are present are kept, the missing ones are taken
+       from the matched entry */
+    sc = has_script ? script : fscript;
+    rg = has_region ? region : fregion;
+    if (!has_lang)
+        lang = flang;
+    snprintf(buf, buf_size, "%.*s", (int)strcspn(lang, "-"), lang);
     if (*sc) {
         pstrcat(buf, buf_size, "-");
         pstrcat(buf, buf_size, sc);
@@ -1989,37 +1994,28 @@ static JSValue js_locale_getCalendars(JSContext *ctx, JSValueConst this_val,
 static JSValue locale_region_time_zones(JSContext *ctx, const char *region)
 {
     JSValue arr;
-    const char *p;
-    int lo = 0, hi = ti_tz_region_count - 1, idx = -1, n = 0;
+    uint16_t r;
+    int i, n = 0;
 
-    while (lo <= hi) {
-        int mid = lo + (hi - lo) / 2;
-        int c = strcmp(ti_tz_region_tab[mid].region, region);
-        if (c == 0) {
-            idx = mid;
-            break;
-        }
-        if (c < 0)
-            lo = mid + 1;
-        else
-            hi = mid - 1;
-    }
+    /* the region is a two letter country code */
+    r = 0;
+    if (region[0] && region[1] && !region[2])
+        r = ((uint16_t)(unsigned char)region[0] << 8) | (unsigned char)region[1];
     arr = JS_NewArray(ctx);
     if (JS_IsException(arr))
         return arr;
-    if (idx >= 0) {
-        for (p = ti_tz_region_tab[idx].zones; *p; ) {
-            const char *end = p + strlen(p);
+    /* scan the names: speed does not matter here */
+    if (r != 0) {
+        for (i = 0; i < ti_tz_name_count; i++) {
+            if (ti_tz_regions[i] != r)
+                continue;
             if (JS_DefinePropertyValueUint32(ctx, arr, (uint32_t)n,
-                                             JS_NewStringLen(ctx, p, end - p),
+                                             JS_NewString(ctx, ti_tz_names[i]),
                                              JS_PROP_C_W_E) < 0) {
                 JS_FreeValue(ctx, arr);
                 return JS_EXCEPTION;
             }
             n++;
-            if (!*end)
-                break;
-            p = end + 1;
         }
     }
     return arr;
@@ -2151,11 +2147,46 @@ static JSValue js_locale_getHourCycles(JSContext *ctx, JSValueConst this_val,
     return locale_new_string_array(ctx, items, n);
 }
 
+/* NumberingSystemsOfLocale data lookup: RFC 4647 lookup of the locale in
+   the NumberFormat locale data, then the numbering system list of the
+   matched locale. Default to "latn". */
+static const char *locale_find_nu(const char *locale)
+{
+    char prefix[64];
+    const IntlPrefData *entry;
+    char *p;
+    int i, pos;
+
+    pstrcpy(prefix, sizeof(prefix), locale);
+    for (;;) {
+        for (i = 0; i < locale_data_count; i++) {
+            if (!strcmp(locale_data_table[i].locale, prefix))
+                break;
+        }
+        if (i < locale_data_count) {
+            entry = locale_find_pref(nu_pref_tab, nu_pref_count, prefix);
+            return entry ? entry->value : "latn";
+        }
+        /* remove one subtag, removing the single letter subtags
+           (extension sequences) with the following subtag */
+        p = strrchr(prefix, '-');
+        if (!p)
+            break;
+        pos = p - prefix;
+        while (pos >= 2 && prefix[pos - 2] == '-')
+            pos -= 2;
+        prefix[pos] = '\0';
+    }
+    return "latn";
+}
+
 static JSValue js_locale_getNumberingSystems(JSContext *ctx, JSValueConst this_val,
                                              int argc, JSValueConst *argv)
 {
     JSLocaleData *s = JS_GetOpaque2(ctx, this_val, js_locale_class_id);
-    const char *items[1];
+    const char *items[8], *list;
+    char buf[64], *parts[8];
+    int i, n;
 
     if (!s)
         return JS_EXCEPTION;
@@ -2163,11 +2194,13 @@ static JSValue js_locale_getNumberingSystems(JSContext *ctx, JSValueConst this_v
         items[0] = s->numberingSystem;
         return locale_new_string_array(ctx, items, 1);
     }
-    /* The first numbering system ([[nu]][0]) of the matched NumberFormat
-       locale data, or "latn" if there is no match. Our number formatter uses
-       "latn" as the default numbering system of every locale. */
-    items[0] = "latn";
-    return locale_new_string_array(ctx, items, 1);
+    /* the supported numbering systems of the locale, most preferred first */
+    list = locale_find_nu(s->locale);
+    pstrcpy(buf, sizeof(buf), list);
+    n = locale_split_list(buf, parts, 8);
+    for (i = 0; i < n; i++)
+        items[i] = parts[i];
+    return locale_new_string_array(ctx, items, n);
 }
 
 static JSValue js_locale_getWeekInfo(JSContext *ctx, JSValueConst this_val,

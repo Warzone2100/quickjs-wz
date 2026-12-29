@@ -28,7 +28,6 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
-#include <math.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -121,8 +120,6 @@ typedef struct JSRefCountHeader {
    for objective C) */
 typedef struct __JSValue *JSValue;
 typedef const struct __JSValue *JSValueConst;
-#define JS_VALUE_CONST_CAST(cVal) (JSValue)cVal
-#define JS_VALUE_MAKE_CONST(val) (JSValueConst)val
 
 #define JS_VALUE_GET_TAG(v) (int)((uintptr_t)(v) & 0xf)
 /* same as JS_VALUE_GET_TAG, but return JS_TAG_FLOAT64 with NaN boxing */
@@ -160,8 +157,6 @@ static inline JSValue __JS_NewShortBigInt(JSContext *ctx, int32_t d)
 typedef uint64_t JSValue;
 
 #define JSValueConst JSValue
-#define JS_VALUE_CONST_CAST(cVal) cVal
-#define JS_VALUE_MAKE_CONST(val) val
 
 #define JS_VALUE_GET_TAG(v) (int)((int64_t)(v) >> JS_NAN_BOX_TAG_SHIFT)
 #define JS_VALUE_GET_INT(v) (int)(v)
@@ -196,7 +191,7 @@ static inline JSValue __JS_NewFloat64(JSContext *ctx, double d)
     JSValue v;
     u.d = d;
     /* normalize NaN */
-    if (js_unlikely((u.u64 & 0x7fffffffffffffff) > 0x7ff0000000000000))
+    if (js_unlikely(d != d))
         v = JS_NAN;
     else
         v = u.u64 - JS_FLOAT64_ADDEND;
@@ -247,8 +242,6 @@ typedef struct JSValue {
 } JSValue;
 
 #define JSValueConst JSValue
-#define JS_VALUE_CONST_CAST(cVal) cVal
-#define JS_VALUE_MAKE_CONST(val) val
 
 #define JS_VALUE_GET_TAG(v) ((int32_t)(v).tag)
 /* same as JS_VALUE_GET_TAG, but return JS_TAG_FLOAT64 with NaN boxing */
@@ -267,40 +260,6 @@ typedef struct JSValue {
 #define JS_TAG_IS_FLOAT64(tag) ((unsigned)(tag) == JS_TAG_FLOAT64)
 
 #define JS_NAN (JSValue){ .u.float64 = JS_FLOAT64_NAN, JS_TAG_FLOAT64 }
-
-/* msvc doesn't understand designated initializers without /std:c++20 */
-#ifdef __cplusplus
-#undef JS_MKVAL
-#undef JS_MKPTR
-#undef JS_NAN
-static inline JSValue JS_MKPTR(int64_t tag, void *ptr)
-{
-    JSValue v;
-    v.u.uint64 = 0; /* match the C compound literal: no uninitialized bytes */
-    v.u.ptr = ptr;
-    v.tag = tag;
-    return v;
-}
-static inline JSValue JS_MKVAL(int64_t tag, int32_t int32)
-{
-    JSValue v;
-    /* same as the C macro: use the 64 bit field to avoid uninitialized data */
-    v.u.uint64 = (uint32_t)int32;
-    v.tag = tag;
-    return v;
-}
-static inline JSValue JS_MKNAN(void)
-{
-    JSValue v;
-    v.u.float64 = JS_FLOAT64_NAN;
-    v.tag = JS_TAG_FLOAT64;
-    return v;
-}
-/* provide as macros for consistency and backward compat reasons */
-#define JS_MKPTR(tag, ptr) JS_MKPTR(tag, ptr)
-#define JS_MKVAL(tag, val) JS_MKVAL(tag, val)
-#define JS_NAN             JS_MKNAN() /* alas, not a constant expression */
-#endif
 
 static inline JSValue __JS_NewFloat64(JSContext *ctx, double d)
 {
@@ -429,7 +388,6 @@ void JS_SetMaxStackSize(JSRuntime *rt, size_t stack_size);
 void JS_UpdateStackTop(JSRuntime *rt);
 JSRuntime *JS_NewRuntime2(const JSMallocFunctions *mf, void *opaque);
 void JS_FreeRuntime(JSRuntime *rt);
-void JS_FreeRuntime2(JSRuntime *rt, void (*gc_leak_handler)(const char* msg));
 void *JS_GetRuntimeOpaque(JSRuntime *rt);
 void JS_SetRuntimeOpaque(JSRuntime *rt, void *opaque);
 typedef void JS_MarkFunc(JSRuntime *rt, JSGCObjectHeader *gp);
@@ -454,6 +412,7 @@ enum {
     JS_INTL_CTOR_LOCALE,
     JS_INTL_CTOR_DURATIONFORMAT,
     JS_INTL_FALLBACK_SYMBOL,
+    JS_ITERATOR_CTOR,
     JS_CONTEXT_VALUE_COUNT,
 };
 
@@ -661,6 +620,9 @@ static js_force_inline JSValue JS_NewUint32(JSContext *ctx, uint32_t val)
 
 JSValue JS_NewBigInt64(JSContext *ctx, int64_t v);
 JSValue JS_NewBigUint64(JSContext *ctx, uint64_t v);
+/* Convert a string to a BigInt. val is freed. Return NaN if the string
+   is not a valid bigint literal. */
+JSValue JS_StringToBigIntFree(JSContext *ctx, JSValue val);
 
 static js_force_inline JSValue JS_NewFloat64(JSContext *ctx, double d)
 {
@@ -780,7 +742,7 @@ static inline JSValue JS_DupValue(JSContext *ctx, JSValueConst v)
         JSRefCountHeader *p = __js_rc(JS_VALUE_GET_PTR(v));
         p->ref_count++;
     }
-    return JS_VALUE_CONST_CAST(v);
+    return (JSValue)v;
 }
 
 static inline JSValue JS_DupValueRT(JSRuntime *rt, JSValueConst v)
@@ -789,7 +751,7 @@ static inline JSValue JS_DupValueRT(JSRuntime *rt, JSValueConst v)
         JSRefCountHeader *p = __js_rc(JS_VALUE_GET_PTR(v));
         p->ref_count++;
     }
-    return JS_VALUE_CONST_CAST(v);
+    return (JSValue)v;
 }
 
 JS_BOOL JS_StrictEq(JSContext *ctx, JSValueConst op1, JSValueConst op2);
@@ -1163,8 +1125,7 @@ static inline JSValue JS_NewCFunctionMagic(JSContext *ctx, JSCFunctionMagic *fun
                                            int length, JSCFunctionEnum cproto, int magic)
 {
     /* Used to squelch a -Wcast-function-type warning. */
-    JSCFunctionType ft;
-    ft.generic_magic = func;
+    JSCFunctionType ft = { .generic_magic = func };
     return JS_NewCFunction2(ctx, ft.generic, name, length, cproto, magic);
 }
 int JS_SetConstructor(JSContext *ctx, JSValueConst func_obj,
@@ -1241,7 +1202,7 @@ int JS_SetPropertyFunctionList(JSContext *ctx, JSValueConst obj,
 #define JS_NEW_CTOR_PROTO_CLASS (1 << 1) /* the prototype class is 'class_id' instead of JS_CLASS_OBJECT */
 #define JS_NEW_CTOR_PROTO_EXIST (1 << 2) /* the prototype is already defined */
 #define JS_NEW_CTOR_READONLY    (1 << 3) /* read-only constructor field */
-
+#define JS_NEW_CTOR_CUSTOM_PROTO_CTOR   (1 << 4) /* the prototype.constructor field is defined in proto_fields */
 JSValue JS_NewCConstructor(JSContext *ctx, int class_id, const char *name,
                            JSCFunction *func, int length, JSCFunctionEnum cproto, int magic,
                            JSValueConst parent_ctor,

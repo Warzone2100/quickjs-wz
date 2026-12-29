@@ -119,6 +119,20 @@ function test_function()
     g = constructor1.bind(null, 1);
     r = new g();
     assert(r.x, 1);
+
+    // a callable proxy stays callable after revoke, so toString works
+    var native = "function () {\n    [native code]\n}";
+    g = Proxy.revocable(function f() {}, {});
+    g.revoke();
+    assert(Function.prototype.toString.call(g.proxy), native);
+    // and it does not read "name" through the proxy
+    var keys = [];
+    g = new Proxy(function f() {}, {
+        get(t, k) { keys.push(k); return Reflect.get(t, k); }
+    });
+    assert(Function.prototype.toString.call(g), native);
+    assert(keys.length, 0);
+    assert_throws(TypeError, () => Function.prototype.toString.call(new Proxy({}, {})));
 }
 
 function test()
@@ -245,6 +259,21 @@ function test_array()
 
     test_array_extension();
     test_array_iterator();
+
+    a = [4, 2, null];
+    assert(a.indexOf(1.25, { valueOf() { a.push(1.25); return 0; } }), -1);
+    a = [4, 2, null];
+    assert(a.includes(1.25, { valueOf() { a.push(1.25); return 0; } }), false);
+
+    /* length assignment on a frozen array in non-strict mode does not
+       throw */
+    a = [1, 2, 3];
+    Object.freeze(a);
+    (new Function("a", 'a.length = "s"'))(a);
+
+    /* DefineProperty inside Set */
+    a = new Proxy([""], { defineProperty() { return false; } });
+    assert_throws(TypeError, () => a.copyWithin(0, 0));
 }
 
 function test_array_extension()
@@ -279,6 +308,25 @@ function test_array_iterator()
     n = 0;
     for (var k of Array.prototype.keys.call({ length: 2 ** 32 + 1 })) { if (++n > 5) break; }
     assert(n, 6);
+
+    /* next() reads the index and the array before the length */
+    var it, nested = false, inner;
+    var o = { get length() {
+        if (!nested) { nested = true; inner = it.next().value; }
+        return 2;
+    } };
+    it = Array.prototype.keys.call(o);
+    assert(it.next().value, 0);
+    assert(inner, 0);
+    assert(it.next().value, 1);
+    nested = false;
+    o = { 0: "a", get length() {
+        if (!nested) { nested = true; while (!it.next().done); }
+        return 1;
+    } };
+    it = Array.prototype.values.call(o);
+    assert(it.next().value, "a");
+    assert(it.next().done, true);
 }
 
 function test_string()
@@ -407,6 +455,7 @@ function test_math()
     assert(Math.hypot(3, 4), 5);
     assert(Math.abs(Math.hypot(3, 4, 5) - 7.0710678118654755) <= 1e-15);
     assert(Math.sumPrecise([1,Number.EPSILON/2,Number.MIN_VALUE]), 1.0000000000000002);
+    assert(Math.sumPrecise(new Array(300).fill(Math.pow(2,53)-1)), 2702159776422297000);
 }
 
 function test_number()
@@ -857,6 +906,14 @@ function test_regexp()
 
     /* syntax check */
     assert(/-&&/v.test("-&&"), true);
+
+    /* legacy regexp properties */
+    /a(b)c/.test("abc");
+    assert(RegExp.$1, "b");
+    assert(RegExp.$_, "abc");
+    RegExp.$_ = "def";
+    assert(RegExp.$_, "def");
+    assert(RegExp.$1, "b");
 }
 
 function test_symbol()
@@ -929,6 +986,17 @@ function test_map1(key_type, n)
     });
 
     assert(a.size, 0);
+
+    a = new Set([0]);
+    var n = 0;
+    for (var x of a) {
+        a.delete(x);
+        n++;
+        if (x < 99) {
+            a.add(x + 1)
+        }
+    }
+    assert(n, 100);
 }
 
 function test_map()

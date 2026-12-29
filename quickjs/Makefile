@@ -62,7 +62,7 @@ PREFIX?=/usr/local
 #CONFIG_TSAN=y
 
 # TEST262 bootstrap config: commit id and shallow "since" parameter
-TEST262_COMMIT?=91c70759363c46557b694792bf34a2551a7af5ba
+TEST262_COMMIT?=3bdf15a6e251c469fea90cc613486b84272785a7
 TEST262_SINCE?=2025-09-01
 
 OBJDIR=.obj
