@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.10...3.31)
-project (quickjs-wz C)
+project (quickjs-wz C CXX)
 
 if(${CMAKE_VERSION} VERSION_LESS 3.12)
 	cmake_policy(VERSION ${CMAKE_MAJOR_VERSION}.${CMAKE_MINOR_VERSION})
@@ -32,6 +32,13 @@ set(QUICKJS_HEADERS
 	quickjs-wz-extensions/quickjs-limitedcontext.h
 	quickjs-wz-extensions/quickjs-objectlayout.h
 	quickjs-wz-extensions/quickjs-serialization.h
+	# detmath
+	detmath/detmath.h
+	detmath/shim/src/base/base-export.h
+	detmath/shim/src/base/build_config.h
+	detmath/shim/src/base/macros.h
+	detmath/shim/src/base/overflowing-math.h
+	detmath/v8/src/base/ieee754.h
 )
 
 set(QUICKJS_SOURCES
@@ -45,6 +52,9 @@ set(QUICKJS_SOURCES
 	# INCLUDED DIRECTLY IN QUICKJS.C: quickjs-wz-extensions/quickjs-limitedcontext.c
 	# INCLUDED DIRECTLY IN QUICKJS.C: quickjs-wz-extensions/quickjs-objectlayout.c
 	# INCLUDED DIRECTLY IN QUICKJS.C: quickjs-wz-extensions/quickjs-serialization.c
+	# detmath
+	detmath/detmath.cpp
+	detmath/v8/src/base/ieee754.cc
 )
 
 list(APPEND qjs_defines _GNU_SOURCE)
@@ -69,6 +79,16 @@ target_include_directories(qjs PUBLIC
 	${CMAKE_CURRENT_SOURCE_DIR}/quickjs
 	${CMAKE_CURRENT_SOURCE_DIR}/quickjs-wz-extensions
 )
+target_include_directories(qjs PRIVATE
+	${CMAKE_CURRENT_SOURCE_DIR}/detmath
+	${CMAKE_CURRENT_SOURCE_DIR}/detmath/shim
+	${CMAKE_CURRENT_SOURCE_DIR}/detmath/v8
+)
+set_target_properties(qjs PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+if(NOT MSVC)
+	# GCC has no pragma for this (see detmath/shim/src/base/build_config.h)
+	set_source_files_properties(detmath/detmath.cpp detmath/v8/src/base/ieee754.cc PROPERTIES COMPILE_FLAGS "-ffp-contract=off")
+endif()
 
 set(CMAKE_THREAD_PREFER_PTHREAD TRUE)
 set(THREADS_PREFER_PTHREAD_FLAG TRUE)
