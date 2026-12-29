@@ -1,7 +1,7 @@
 diff --git a/quickjs/quickjs.c b/quickjs/quickjs.c
 --- a/quickjs/quickjs.c
 +++ b/quickjs/quickjs.c
-@@ -660,7 +660,7 @@ typedef enum {
+@@ -669,7 +669,7 @@ typedef enum {
  } JSClosureTypeEnum;
  
  typedef struct JSClosureVar {

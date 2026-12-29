@@ -1,7 +1,7 @@
 diff --git a/quickjs/quickjs.c b/quickjs/quickjs.c
 --- a/quickjs/quickjs.c
 +++ b/quickjs/quickjs.c
-@@ -2513,6 +2513,11 @@ void JS_SetRuntimeInfo(JSRuntime *rt, const char *s)
+@@ -2629,6 +2629,11 @@ void JS_SetRuntimeInfo(JSRuntime *rt, const char *s)
  }
  
  void JS_FreeRuntime(JSRuntime *rt)
@@ -13,7 +13,7 @@ diff --git a/quickjs/quickjs.c b/quickjs/quickjs.c
  {
      struct list_head *el, *el1;
      int i;
-@@ -2572,8 +2577,16 @@ void JS_FreeRuntime(JSRuntime *rt)
+@@ -2688,8 +2693,16 @@ void JS_FreeRuntime(JSRuntime *rt)
              printf("Secondary object leaks: %d\n", count);
      }
  #endif
