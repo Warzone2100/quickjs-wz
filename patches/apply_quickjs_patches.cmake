@@ -63,6 +63,7 @@ quickjs_apply_patches(
 		"009-bsd-compile-fixes.patch"
 		"010-unsigned-enum-bitfield.patch"
 		"011-fix-disabled-atomics-build.patch"
+		"012-use-detmath.patch"
 )
 
 # Finally, rename VERSION to VERSION.txt

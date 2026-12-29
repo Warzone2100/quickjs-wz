@@ -50,7 +50,7 @@ diff --git a/quickjs/quickjs.h b/quickjs/quickjs.h
  static inline JSValue __JS_NewFloat64(JSContext *ctx, double d)
  {
      JSValue v;
-@@ -1121,7 +1156,8 @@ static inline JSValue JS_NewCFunctionMagic(JSContext *ctx, JSCFunctionMagic *fun
+@@ -1125,7 +1160,8 @@ static inline JSValue JS_NewCFunctionMagic(JSContext *ctx, JSCFunctionMagic *fun
                                             int length, JSCFunctionEnum cproto, int magic)
  {
      /* Used to squelch a -Wcast-function-type warning. */
